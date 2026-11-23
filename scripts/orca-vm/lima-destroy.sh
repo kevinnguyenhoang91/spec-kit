@@ -12,7 +12,15 @@ if [ -n "${ORCA_VM_INSTANCE_ID:-}" ]; then
   name="$ORCA_VM_INSTANCE_ID"
 else
   payload="$(cat)"
-  name="$(printf '%s' "$payload" | sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p' | head -n 1)"
+  # Parse as JSON so spacing/pretty-printing does not matter; malformed input yields "".
+  name="$(printf '%s' "$payload" | python3 -c '
+import json, sys
+try:
+    value = json.load(sys.stdin).get("instanceId", "")
+except (ValueError, AttributeError):
+    value = ""
+print(value if isinstance(value, str) else "")
+' 2>/dev/null || true)"
   [ -n "$name" ] || lima_fail "no instance id in ORCA_VM_INSTANCE_ID or the stdin payload"
 fi
 lima_require_instance_name "$name"

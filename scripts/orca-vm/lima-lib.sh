@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared helpers for the lima-ubuntu-lts environment recipe (see orca.yaml).
 # Sourced by the lifecycle scripts in this directory. Adapted from the MIT-licensed
-# "Lima VM Recipes for Orca" plugin (cemalkilic/lima-orca-vm-recipes).
+# "Lima VM Recipes for Orca" plugin (cemalkilic/lima-orca-vm-recipes);
+# see LICENSE-lima-orca-vm-recipes in this directory for the copyright and permission notice.
 #
 # Stdout is reserved for the single JSON object Orca reads; diagnostics go to stderr.
 

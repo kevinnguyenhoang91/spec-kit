@@ -69,7 +69,13 @@ def fake_env(tmp_path: Path) -> dict[str, str]:
 def make_repo(tmp_path: Path, remotes: dict[str, str]) -> Path:
     repo = tmp_path / "spec-kit"
     repo.mkdir()
-    git = ["git", "-c", "commit.gpgsign=false", "-C", str(repo)]
+    git = [
+        "git",
+        "-c", "commit.gpgsign=false",
+        "-c", "user.name=t",
+        "-c", "user.email=t@example.com",
+        "-C", str(repo),
+    ]
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     (repo / "README.md").write_text("x\n", encoding="utf-8")
     subprocess.run([*git, "add", "README.md"], check=True)
@@ -207,6 +213,25 @@ def test_destroy_reads_instance_from_stdin_payload(tmp_path, fake_env):
     assert "delete --force orca-abc-123" in limactl_log(fake_env)
 
 
+@pytest.mark.parametrize(
+    "payload",
+    ['{"instanceId": "orca-abc-123"}', '{\n  "instanceId" : "orca-abc-123",\n  "x": 1\n}\n'],
+)
+def test_destroy_reads_instance_from_spaced_payload(tmp_path, fake_env, payload):
+    result = run_script("lima-destroy.sh", tmp_path, fake_env, stdin=payload)
+
+    assert result.returncode == 0, result.stderr
+    assert "delete --force orca-abc-123" in limactl_log(fake_env)
+
+
+@pytest.mark.parametrize("payload", ["not json", '{"instanceId": 5}', "[]", ""])
+def test_destroy_rejects_malformed_payload(tmp_path, fake_env, payload):
+    result = run_script("lima-destroy.sh", tmp_path, fake_env, stdin=payload)
+
+    assert result.returncode != 0
+    assert limactl_log(fake_env) == []
+
+
 def test_destroy_rejects_unsafe_payload_instance(tmp_path, fake_env):
     result = run_script(
         "lima-destroy.sh", tmp_path, fake_env, stdin='{"instanceId":"orca-a;b"}'
@@ -247,3 +272,64 @@ def test_resume_starts_instance_and_reprints_connection(tmp_path, fake_env):
         line.startswith(f"start --tty=false {INSTANCE}")
         for line in limactl_log(fake_env)
     )
+
+
+# --- setup ------------------------------------------------------------------
+
+
+def setup_env(tmp_path: Path, env: dict[str, str], *, uv: bool, curl_ok=True, sync_ok=True):
+    """Isolated HOME plus stub curl/uv. Returns (env, log path)."""
+    home = tmp_path / "home"
+    (home / ".local" / "bin").mkdir(parents=True)
+    log = tmp_path / "setup.log"
+    bindir = Path(env["PATH"].split(os.pathsep)[0])
+    curl = bindir / "curl"
+    curl.write_text(
+        "#!/usr/bin/env bash\necho curl >> \"$SETUP_LOG\"\n"
+        + ("echo 'cp \"$UV_STUB\" \"$HOME/.local/bin/uv\"'\n" if curl_ok else "exit 22\n"),
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+    uv_stub = tmp_path / "uv-stub"
+    uv_stub.write_text(
+        "#!/usr/bin/env bash\necho \"uv $*\" >> \"$SETUP_LOG\"\n"
+        + ("" if sync_ok else "exit 3\n"),
+        encoding="utf-8",
+    )
+    uv_stub.chmod(0o755)
+    if uv:
+        shutil.copy(uv_stub, home / ".local" / "bin" / "uv")
+    return {**env, "HOME": str(home), "SETUP_LOG": str(log), "UV_STUB": str(uv_stub)}, log
+
+
+def test_setup_uses_existing_uv_without_installing(tmp_path, fake_env):
+    env, log = setup_env(tmp_path, fake_env, uv=True)
+    result = run_script("setup.sh", tmp_path, env)
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == ["uv sync --extra test"]
+
+
+def test_setup_installs_uv_when_missing_then_syncs(tmp_path, fake_env):
+    env, log = setup_env(tmp_path, fake_env, uv=False)
+    env["PATH"] = f"{Path(env['PATH'].split(os.pathsep)[0])}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    result = run_script("setup.sh", tmp_path, env)
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().splitlines() == ["curl", "uv sync --extra test"]
+
+
+def test_setup_installer_failure_prevents_sync(tmp_path, fake_env):
+    env, log = setup_env(tmp_path, fake_env, uv=False, curl_ok=False)
+    env["PATH"] = f"{Path(env['PATH'].split(os.pathsep)[0])}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    result = run_script("setup.sh", tmp_path, env)
+
+    assert result.returncode != 0
+    assert "uv sync" not in log.read_text()
+
+
+def test_setup_propagates_sync_failure(tmp_path, fake_env):
+    env, _ = setup_env(tmp_path, fake_env, uv=True, sync_ok=False)
+    result = run_script("setup.sh", tmp_path, env)
+
+    assert result.returncode == 3
